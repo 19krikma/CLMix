@@ -219,46 +219,6 @@
 
         </LinearLayout>
 
-        <!-- Deliberately needs no server, no credentials and no network:
-             App Review has no desktop app or console to connect to, and a
-             demo they cannot reach is what got the iOS build rejected
-             under Guideline 2.1. Sits below Discovered so it reads as the
-             way in that is left when neither announcement nor an address
-             gets you anywhere.
-
-             REMOVE WITH DEMO MODE. -->
-        <LinearLayout
-            android:id="@+id/demo_container"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="vertical"
-            android:gravity="center_horizontal"
-            android:background="@drawable/manual_fields_border"
-            android:foreground="?attr/selectableItemBackground"
-            android:clickable="true"
-            android:focusable="true"
-            android:paddingTop="14dp"
-            android:paddingBottom="14dp"
-            android:layout_marginBottom="18dp">
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="Demo Mode"
-                android:textSize="16sp"
-                android:textStyle="bold"
-                android:textColor="?attr/colorOnSurface" />
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:text="Explore CLMix without a mixer server"
-                android:textSize="12sp"
-                android:textColor="@color/on_surface_variant" />
-
-        </LinearLayout>
-
         <!-- Login feedback sits here, immediately above the credentials
              it refers to, rather than below the button where it used to
              be. Gone (not invisible) when there is nothing to say, so it
@@ -365,7 +325,34 @@
         android:layout_height="wrap_content"
         android:layout_gravity="bottom|end"
         android:layout_margin="20dp"
+        android:gravity="center_vertical"
         android:orientation="horizontal">
+
+        <!-- Deliberately needs no server, no credentials and no network:
+             App Review has no desktop app or console to connect to, and a
+             demo they cannot reach is what got the iOS build rejected
+             under Guideline 2.1. A small pill beside the gear rather than
+             a box in the form, so it stays findable without competing
+             with the real way in.
+
+             REMOVE WITH DEMO MODE. -->
+        <TextView
+            android:id="@+id/demo_container"
+            android:layout_width="wrap_content"
+            android:layout_height="36dp"
+            android:layout_marginEnd="10dp"
+            android:gravity="center"
+            android:paddingStart="16dp"
+            android:paddingEnd="16dp"
+            android:background="@drawable/login_pill_button"
+            android:foreground="?attr/selectableItemBackground"
+            android:clickable="true"
+            android:focusable="true"
+            android:text="Demo"
+            android:textSize="14sp"
+            android:textStyle="bold"
+            android:textColor="?attr/colorPrimary"
+            android:contentDescription="Demo mode: explore CLMix without a mixer server" />
 
         <!-- Checks what CLMix needs from the phone and asks for whatever
              is missing (see ConnectActivity.onPermissionsTapped). The
