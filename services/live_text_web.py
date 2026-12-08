@@ -39,6 +39,11 @@ VIEWER_TIMEOUT_SECONDS = 5.0
 # The same 1000 lines the engine keeps (VoiceEngine.recent).
 MAX_LINES = 1000
 
+# A channel's finished line stays in the live box this long after it was
+# heard; after that the channel (name and all) leaves the box until it
+# speaks again - the history below still has every line.
+LIVE_HOLD_SECONDS = 4.0
+
 # Matches ui/voice_live_window.py.
 UNSURE_BELOW = 0.45
 OK_FG = "#66bb6a"
@@ -209,7 +214,11 @@ class LiveTextFeed:
 
     def _live_rows(self):
         latest = {}
+        quiet_before = time.time() - LIVE_HOLD_SECONDS
         for line in self.engine.visible_recent():
+            if line["time"] < quiet_before:
+                latest.pop(line["channel"], None)
+                continue
             latest[line["channel"]] = (line["text"], False,
                                        line.get("language"), line["time"])
         for number, text in self.engine.partials().items():
@@ -375,7 +384,8 @@ PAGE = r"""<!doctype html>
   button:hover { background: #3a3a3a; }
   .box { background: var(--log); border-radius: 6px; padding: 10px 14px;
          font-size: var(--size); line-height: 1.35; overflow-wrap: anywhere; }
-  #history { flex: 1; overflow-y: auto; min-height: 0; }
+  #historyWrap { flex: 1; min-height: 0; position: relative; }
+  #history { height: 100%; overflow-y: auto; }
   #history p { margin: 0 0 .45em; }
   #live { margin-top: 8px; max-height: 40vh; overflow-y: auto; }
   #live p { margin: 0; }
@@ -385,7 +395,9 @@ PAGE = r"""<!doctype html>
   .speaking { color: var(--live); font-style: italic; }
   .idle { color: var(--meta); }
   .hl { font-weight: 700; border-radius: 3px; padding: 0 .12em; }
-  #jump { position: fixed; right: 18px; bottom: 30%; display: none; }
+  #jump { position: absolute; right: 12px; bottom: 12px; display: none;
+          box-shadow: 0 2px 8px rgba(0,0,0,.5); }
+  #lock[aria-pressed="true"] { background: #1f4d6b; border-color: #2f74a0; }
 </style>
 </head>
 <body>
@@ -396,12 +408,15 @@ PAGE = r"""<!doctype html>
   <span id="offline">CLMix not reachable</span>
   <button id="smaller" title="Smaller text">A−</button>
   <button id="bigger" title="Bigger text">A+</button>
+  <button id="lock" aria-pressed="false" title="Keep the history scrolled to the newest line">Lock to latest</button>
   <button id="save">Save…</button>
   <button id="clear">Clear</button>
 </header>
-<div id="history" class="box"></div>
+<div id="historyWrap">
+  <div id="history" class="box"></div>
+  <button id="jump">Latest ↓</button>
+</div>
 <div id="live" class="box"><p class="idle">Nothing heard yet.</p></div>
-<button id="jump">Latest ↓</button>
 <script>
 (function () {
   "use strict";
@@ -423,6 +438,7 @@ PAGE = r"""<!doctype html>
   function applySize() {
     document.documentElement.style.setProperty("--size", SIZES[size] + "px");
     try { localStorage.setItem("clmixLiveSize", String(size)); } catch (e) {}
+    if (typeof locked !== "undefined" && locked) toLatest();
   }
   applySize();
   document.getElementById("bigger").onclick = function () {
@@ -452,9 +468,27 @@ PAGE = r"""<!doctype html>
   function atBottom() {
     return history.scrollHeight - history.scrollTop - history.clientHeight < 8;
   }
-  history.addEventListener("scroll", function () {
-    jump.style.display = atBottom() ? "none" : "block"; });
-  jump.onclick = function () { history.scrollTop = history.scrollHeight; };
+  function toLatest() { history.scrollTop = history.scrollHeight; }
+  function showJump() {
+    jump.style.display = locked || atBottom() ? "none" : "block";
+  }
+  history.addEventListener("scroll", showJump);
+  jump.onclick = toLatest;
+
+  // Locked, the history always shows the newest line: scrolling away
+  // snaps back on the next poll. Kept per browser, like the text size.
+  var lockBtn = document.getElementById("lock");
+  var locked = false;
+  try { locked = localStorage.getItem("clmixLiveLocked") === "1"; } catch (e) {}
+  function applyLock() {
+    lockBtn.setAttribute("aria-pressed", locked ? "true" : "false");
+    try { localStorage.setItem("clmixLiveLocked", locked ? "1" : "0"); } catch (e) {}
+    if (locked) toLatest();
+    showJump();
+  }
+  applyLock();
+  lockBtn.onclick = function () { locked = !locked; applyLock(); };
+  window.addEventListener("resize", function () { if (locked) toLatest(); });
 
   function addParts(el, parts) {
     parts.forEach(function (p) {
@@ -503,15 +537,18 @@ PAGE = r"""<!doctype html>
         history.appendChild(p);
       });
       while (history.childElementCount > 1000) history.removeChild(history.firstChild);
-      if (follow) history.scrollTop = history.scrollHeight;
+      if (follow) toLatest();
     }
+    if (locked && !atBottom()) toLatest();
+    showJump();
     var rows = data.live.filter(function (row) { return !hidden(row.t); });
     var key = JSON.stringify([rows, data.hint]);
     if (key !== liveShown) {
       liveShown = key; live.textContent = "";
       if (!rows.length) {
         var idle = document.createElement("p"); idle.className = "idle";
-        idle.textContent = "Nothing heard yet." + (data.hint ? " " + data.hint : "");
+        idle.textContent = (history.childElementCount ? "Quiet." : "Nothing heard yet.") +
+          (data.hint ? " " + data.hint : "");
         live.appendChild(idle);
       }
       rows.forEach(function (row) {

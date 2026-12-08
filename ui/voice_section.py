@@ -795,10 +795,25 @@ class RecognitionPanel:
         self.gpu_note = ttk.Label(device_row, foreground=MUTED_FG)
         self.gpu_note.pack(side="left", padx=(10, 0))
 
-        ttk.Label(whisper, text="Languages").grid(row=3, column=0,
+        ttk.Label(whisper, text="GPU load").grid(row=3, column=0, sticky="w",
+                                                 pady=(8, 0))
+        self.load_combo = ttk.Combobox(
+            whisper, state="readonly", width=34,
+            values=[note.split(" - ")[0]
+                    for _name, _share, note in voice_whisper.LOADS])
+        self.load_combo.grid(row=3, column=1, sticky="w", padx=(10, 0),
+                             pady=(8, 0))
+        self.load_combo.bind("<<ComboboxSelected>>",
+                             lambda event: self._load_chosen())
+        self.load_note = ttk.Label(whisper, foreground=MUTED_FG,
+                                   wraplength=600, justify="left")
+        self.load_note.grid(row=4, column=1, sticky="w", padx=(10, 0),
+                            pady=(4, 0))
+
+        ttk.Label(whisper, text="Languages").grid(row=5, column=0,
                                                   sticky="nw", pady=(8, 0))
         languages = ttk.Frame(whisper)
-        languages.grid(row=3, column=1, sticky="w", padx=(10, 0),
+        languages.grid(row=5, column=1, sticky="w", padx=(10, 0),
                        pady=(8, 0))
         self.language_vars = {}
         for index, (code, name) in enumerate(voice_whisper.LANGUAGES):
@@ -815,7 +830,7 @@ class RecognitionPanel:
                  "you need - fewer is more reliable. None ticked means any "
                  "language.",
             foreground=MUTED_FG, wraplength=600, justify="left"
-        ).grid(row=4, column=1, sticky="w", padx=(10, 0), pady=(4, 0))
+        ).grid(row=6, column=1, sticky="w", padx=(10, 0), pady=(4, 0))
 
         # --- Either engine ---
         common = ttk.Frame(self.frame)
@@ -848,6 +863,7 @@ class RecognitionPanel:
         whisper = config["whisper"]
         self.model_combo.current(voice_whisper.MODEL_NAMES.index(whisper["model"]))
         self.device_combo.current(voice_whisper.DEVICES.index(whisper["device"]))
+        self._show_load(whisper["load"])
         for code, var in self.language_vars.items():
             var.set(code in whisper["languages"])
 
@@ -935,6 +951,22 @@ class RecognitionPanel:
         if 0 <= index < len(voice_whisper.DEVICES):
             device = voice_whisper.DEVICES[index]
             self.change(lambda config: config["whisper"].update(device=device))
+
+    def _show_load(self, name):
+        index = voice_whisper.LOAD_NAMES.index(name)
+        self.load_combo.current(index)
+        note = voice_whisper.LOADS[index][2].split(" - ", 1)[1].rstrip(".")
+        self.load_note.configure(
+            text=f"{note[0].upper()}{note[1:]}. Only how often the words "
+                 "being spoken are re-read changes - finished lines and "
+                 "accuracy are the same in all three. Applies at once.")
+
+    def _load_chosen(self):
+        index = self.load_combo.current()
+        if 0 <= index < len(voice_whisper.LOAD_NAMES):
+            name = voice_whisper.LOAD_NAMES[index]
+            self.change(lambda config: config["whisper"].update(load=name))
+            self._show_load(name)
 
     def _languages_chosen(self):
         chosen = [code for code, var in self.language_vars.items() if var.get()]

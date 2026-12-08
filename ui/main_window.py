@@ -4048,6 +4048,7 @@ class MainWindow:
         # Voice to Text - see services/voice_to_text.py. Runs whether or
         # not the console is connected; what it hears goes into the chat.
         self.voice_engine = voice_to_text.VoiceEngine(on_text=self._on_voice_text)
+        self.voice_engine.mark = self.voice_mark
         # The snapshot the console last recalled, for its speech model.
         # Kept through a disconnect: nothing has been recalled since, so
         # the model stays as it was.

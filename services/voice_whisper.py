@@ -80,6 +80,11 @@ MIN_SPEECH_SECONDS = 0.25
 SOFT_CUT_SECONDS = 7.0
 SOFT_CUT_SILENCE = 0.2
 MAX_UTTERANCE_SECONDS = 14.0
+# A cue - a highlight word or a scripture reference - in the sentence so
+# far ends the line at the next gap between words, so "entering Chorus"
+# goes out at once rather than when the leader next pauses. No gap this
+# long after, it is cut regardless.
+CUE_CUT_WAIT_SECONDS = 1.5
 
 # How much new speech between two readings of the sentence so far.
 PARTIAL_SECONDS = 0.4
@@ -87,6 +92,28 @@ PARTIAL_SECONDS = 0.4
 FIRST_PARTIAL_SECONDS = 0.5
 # Language is only judged from this much speech on.
 DETECT_SECONDS = 1.0
+
+# The most of the GPU (or CPU) the sentence-so-far readings may take:
+# after one that took t seconds, the next waits t * (1 - share) / share.
+# Each reading runs Whisper's encoder over a full 30 s window, and back to
+# back they kept the GPU at 90% - hot, and starving Windows' own desktop
+# drawing so the mouse stuttered. Finished lines never wait.
+# (name, share, what it is for) - Settings offers these as "GPU load".
+LOADS = (
+    ("low", 0.3, "Low - coolest and quietest; Live Text updates less "
+                 "often. For a computer also running ProPresenter or video."),
+    ("recommended", 0.5, "Recommended - smooth Live Text, and the computer "
+                         "stays responsive"),
+    ("performance", 1.0, "Performance - Live Text as fast as the GPU can go; "
+                         "runs it hot, and the mouse may stutter"),
+)
+LOAD_NAMES = tuple(name for name, _share, _note in LOADS)
+DEFAULT_LOAD = "recommended"
+
+
+def load_share(name):
+    return next((share for load, share, _note in LOADS if load == name),
+                dict((n, s) for n, s, _ in LOADS)[DEFAULT_LOAD])
 
 # Blocks from the audio callback a channel may hold before new ones are
 # dropped - only reached if a channel's VAD thread is starved.
@@ -445,11 +472,16 @@ class Decoder(threading.Thread):
     spoken, so the final reading is a single pass of the model.
 
     on_final(channel, utterance, text, language, confidence) and
-    on_partial(channel, utterance, text) are called from this thread.
+    on_partial(channel, utterance, text, language) are called from this
+    thread.
     """
 
-    def __init__(self, transcriber, languages, on_final, on_partial):
+    def __init__(self, transcriber, languages, on_final, on_partial,
+                 load=DEFAULT_LOAD):
         super().__init__(name="VoiceWhisper", daemon=True)
+        # The share of the GPU sentence-so-far readings may take - see
+        # LOADS. Changed live from Settings.
+        self.share = load_share(load)
         self.transcriber = transcriber
         self.languages = tuple(languages)
         self.on_final = on_final
@@ -467,6 +499,9 @@ class Decoder(threading.Thread):
         # {channel: last final text} - context for the next.
         self._previous = {}
         self._closing = False
+        # No sentence-so-far reading starts before this (monotonic) -
+        # see LOADS.
+        self._rest_until = 0.0
 
     @property
     def multilingual(self):
@@ -491,10 +526,12 @@ class Decoder(threading.Thread):
             self._cond.notify()
 
     def wants_partial(self, channel):
-        """False while a job for `channel` is still waiting - no point
-        queueing a newer one behind it."""
+        """False while a job for `channel` is still waiting to run - no
+        point queueing a newer one behind it. While the Decoder rests
+        (LOADS) a waiting one is swapped for fresher audio."""
         with self._cond:
-            return channel not in self._partials
+            return channel not in self._partials or \
+                time.monotonic() < self._rest_until
 
     def close(self):
         """Finishes the utterances already handed in, then stops."""
@@ -542,8 +579,17 @@ class Decoder(threading.Thread):
         """(channel, utterance, audio, kind) - kind "final", "partial"
         or "detect" - or None once closed with nothing left."""
         with self._cond:
-            while not self._finals and not self._partials and not self._closing:
-                self._cond.wait()
+            while True:
+                if self._finals or self._closing:
+                    break
+                if self._partials:
+                    rest = self._rest_until - time.monotonic()
+                    if rest <= 0:
+                        break
+                    # A final handed in meanwhile wakes this early.
+                    self._cond.wait(rest)
+                else:
+                    self._cond.wait()
             if self._finals:
                 return (*self._finals.popleft(), "final")
             if self._partials:
@@ -560,6 +606,7 @@ class Decoder(threading.Thread):
             channel, utterance, audio, kind = job
             final = kind == "final"
             text, confidence, language = "", 0.0, None
+            started = time.monotonic()
             try:
                 language = self._language_for(channel, utterance, audio, final)
                 if kind != "detect":
@@ -569,6 +616,12 @@ class Decoder(threading.Thread):
             except Exception as ex:
                 log("error", f"Voice to Text: Whisper failed on channel "
                              f"{channel}: {ex!r}")
+
+            if not final:
+                took = time.monotonic() - started
+                share = self.share
+                self._rest_until = time.monotonic() + \
+                    took * (1 - share) / share
 
             if _hallucination(text):
                 text = ""
@@ -586,7 +639,7 @@ class Decoder(threading.Thread):
                     stale = any(c == channel and u == utterance
                                 for c, u, _a in self._finals)
                 if not stale:
-                    self.on_partial(channel, utterance, text)
+                    self.on_partial(channel, utterance, text, language)
 
 
 class ChannelWorker(threading.Thread):
@@ -595,8 +648,18 @@ class ChannelWorker(threading.Thread):
     through a queue, so the callback never waits."""
 
     def __init__(self, number, rate, gate_db, decoder, emit,
-                 live=lambda: False):
+                 live=lambda: False, cues=lambda text, language: []):
+        """cues(text, language) -> [(cue, followed), ...]: each highlight
+        word or scripture reference in text as it will be written, and
+        whether another word comes after it - see _check_cue."""
         super().__init__(name=f"Voice{number}", daemon=True)
+        self.cues = cues
+        # The cues in this utterance's previous reading.
+        self._last_cues = (None, set())
+        # The utterance to end at the next gap between words - set from
+        # the Decoder thread - and the frame count when that was noticed.
+        self._cut = None
+        self._cut_from = None
         self.number = number
         self.rate = rate
         self.gate_db = gate_db
@@ -647,10 +710,26 @@ class ChannelWorker(threading.Thread):
         if text:
             self.emit(self.number, text, language, confidence)
 
-    def heard_so_far(self, utterance, text):
+    def heard_so_far(self, utterance, text, language=None):
         if utterance == self._utterance and self._speaking:
             self._partial_utterance = utterance
             self.partial = text
+            self._check_cue(utterance, text, language)
+
+    def _check_cue(self, utterance, text, language):
+        """Ends the line early on a cue that is surely whole: another
+        word already follows it, and the reading before found it too -
+        so "John 3" is not cut while "verse 16" is still coming, nor
+        "Chorus" before its "2"."""
+        try:
+            found = self.cues(text, language)
+        except Exception as ex:
+            log("error", f"Voice to Text: cues on channel {self.number}: {ex!r}")
+            return
+        before = self._last_cues[1] if self._last_cues[0] == utterance else set()
+        self._last_cues = (utterance, {cue for cue, _followed in found})
+        if any(followed and cue in before for cue, followed in found):
+            self._cut = utterance
 
     # Listening.
 
@@ -706,6 +785,15 @@ class ChannelWorker(threading.Thread):
         else:
             self._silence += 1
 
+        if self._cut == self._utterance:
+            if self._cut_from is None:
+                self._cut_from = len(self._frames)
+            waited = (len(self._frames) - self._cut_from) * FRAME_SECONDS
+            if prob < END_PROB or waited >= CUE_CUT_WAIT_SECONDS:
+                # The rest of the sentence starts a line of its own.
+                self._close()
+                return
+
         seconds = len(self._frames) * FRAME_SECONDS
         quiet = self._silence * FRAME_SECONDS
         if quiet >= END_SILENCE or seconds >= MAX_UTTERANCE_SECONDS or \
@@ -738,6 +826,7 @@ class ChannelWorker(threading.Thread):
 
     def _close(self):
         self._speaking = False
+        self._cut = self._cut_from = None
         frames, self._frames = self._frames, []
         # The trailing silence, bar a little, is not worth reading.
         keep = max(0, self._silence - round(0.2 / FRAME_SECONDS))

@@ -94,6 +94,8 @@ DEFAULT_ENGINE = "whisper"
 def default_whisper():
     return {"model": voice_whisper.DEFAULT_MODEL,
             "device": voice_whisper.DEFAULT_DEVICE,
+            # How hard Live Text may work the GPU - voice_whisper.LOADS.
+            "load": voice_whisper.DEFAULT_LOAD,
             "languages": list(voice_whisper.DEFAULT_LANGUAGES)}
 
 
@@ -147,6 +149,8 @@ def normalize(raw):
         config["whisper"]["model"] = whisper["model"]
     if whisper.get("device") in voice_whisper.DEVICES:
         config["whisper"]["device"] = whisper["device"]
+    if whisper.get("load") in voice_whisper.LOAD_NAMES:
+        config["whisper"]["load"] = whisper["load"]
     if isinstance(whisper.get("languages"), list):
         known = [code for code, _name in voice_whisper.LANGUAGES]
         config["whisper"]["languages"] = [
@@ -770,6 +774,7 @@ class VoiceEngine:
         self._running_key = None
         self._generation = 0
         self._gate_db = DEFAULT_GATE_DB
+        self._load = voice_whisper.DEFAULT_LOAD
         # The model wanted now: running, starting, or being switched to.
         self._model_path = None
         self._listening_text = ""
@@ -789,6 +794,10 @@ class VoiceEngine:
         # where the model runs ("GPU", "CPU") once loaded.
         self._decoder = None
         self.where = ""
+        # mark(text, language) -> (text, highlights), as Live Text is
+        # given it - MainWindow sets it. Used to end a line early on a
+        # highlight word or scripture reference; None turns that off.
+        self.mark = None
 
     def levels(self):
         """{channel_number: dBFS} of the last block each listened channel
@@ -806,6 +815,11 @@ class VoiceEngine:
         self._gate_db = config["gate_db"]
         for worker in list(self._channels.values()):
             worker.gate_db = config["gate_db"]
+        # So does the GPU load - the decoder reads it after each reading.
+        self._load = config["whisper"]["load"]
+        decoder = self._decoder
+        if decoder is not None:
+            decoder.share = voice_whisper.load_share(self._load)
 
         channels = listened(config)
         whisper = config["whisper"]
@@ -1030,12 +1044,14 @@ class VoiceEngine:
                 model, config["whisper"]["languages"],
                 on_final=lambda n, u, text, language, confidence:
                     workers[n].finished(u, text, language, confidence),
-                on_partial=lambda n, u, text: workers[n].heard_so_far(u, text),
+                on_partial=lambda n, u, text, language:
+                    workers[n].heard_so_far(u, text, language),
+                load=self._load,
             )
             workers.update({
                 n: voice_whisper.ChannelWorker(
                     n, rate, self._gate_db, decoder, self._emit,
-                    live=lambda: self.watchers > 0)
+                    live=lambda: self.watchers > 0, cues=self._cues)
                 for n in channels
             })
         else:
@@ -1125,6 +1141,26 @@ class VoiceEngine:
         return {number: voice_vocabulary.correct(worker.partial)
                 for number, worker in list(self._channels.items())
                 if worker.partial}
+
+    def _cues(self, text, language):
+        """[(cue, followed), ...] - every highlight word or scripture
+        reference in the sentence so far, as written, and whether the
+        speaker has surely moved on from it: one word after a highlight
+        word, two after a reference - "John 3" followed only by "verse"
+        is still growing into John 3:16. Called from Whisper's decoder
+        thread."""
+        mark = self.mark
+        if mark is None or not text:
+            return []
+        marked, spans = mark(voice_vocabulary.correct(text), language)
+        cues = []
+        for span in spans:
+            after = sum(1 for word in marked[span["end"]:].split()
+                        if any(ch.isalnum() for ch in word))
+            needed = 2 if span.get("color") == voice_highlights.SCRIPTURE_COLOR \
+                else 1
+            cues.append((marked[span["start"]:span["end"]], after >= needed))
+        return cues
 
     def _emit(self, number, text, language=None, confidence=None):
         text = voice_vocabulary.correct(text)
