@@ -45,6 +45,8 @@ struct MixerView: View {
     @State private var draggingChannel: Int?
     @State private var channelDropTarget: Int?
     @State private var draggingPanelBank: Int?
+    /// The bank dropped on the bin, while its deletion is confirmed.
+    @State private var bankToDelete: String?
     @State private var panelBankDropTarget: Int?
 
     /// A strip's width (ChannelStripView.width) - the step between the
@@ -154,6 +156,21 @@ struct MixerView: View {
             Button("Save") { finishRename() }
         } message: {
             if let renameError { Text(renameError) }
+        }
+        .alert(
+            "Delete \"\(bankToDelete ?? "")\"?",
+            isPresented: Binding(
+                get: { bankToDelete != nil },
+                set: { if !$0 { bankToDelete = nil } }
+            )
+        ) {
+            Button("Cancel", role: .cancel) { bankToDelete = nil }
+            Button("Delete", role: .destructive) {
+                if let name = bankToDelete { model.deleteBank(named: name) }
+                bankToDelete = nil
+            }
+        } message: {
+            Text("Only the bank goes - the channels in it and their mix are not touched.")
         }
         .onChange(of: banksExpanded) { _, expanded in
             // Edit mode lives in the panel; folding it away ends it.
@@ -307,6 +324,7 @@ struct MixerView: View {
             onRename: selectedBankEditable ? startRename : nil,
             onAdd: startNewBank,
             onMove: { model.moveBank(from: $0, to: $1) },
+            onDelete: askDeleteBank,
             inTopBar: inTopBar
         )
     }
@@ -504,7 +522,12 @@ struct MixerView: View {
                 BankEditRow(
                     editing: bankEditing,
                     onAddChannels: selectedBankEditable ? { showBankChannels = true } : nil,
-                    onRename: selectedBankEditable ? startRename : nil
+                    onRename: selectedBankEditable ? startRename : nil,
+                    onTrashDrop: model.banks.isEmpty ? nil : {
+                        if let from = draggingPanelBank { askDeleteBank(from) }
+                        draggingPanelBank = nil
+                        panelBankDropTarget = nil
+                    }
                 ) { setBankEditing(!bankEditing) }
             }
         }
@@ -580,6 +603,15 @@ struct MixerView: View {
                 }
             )
         )
+    }
+
+    /// Asks before deleting the bank at [index] - one of this account's
+    /// own, which in edit mode is every bank shown.
+    private func askDeleteBank(_ index: Int) {
+        guard model.banks.indices.contains(index) else { return }
+        let name = model.banks[index]
+        guard model.customBanks.contains(where: { $0.name == name }) else { return }
+        bankToDelete = name
     }
 
     private func setBankEditing(_ on: Bool) {

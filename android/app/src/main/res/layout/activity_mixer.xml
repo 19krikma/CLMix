@@ -147,6 +147,20 @@
                     android:textColor="@color/on_surface_variant"
                     android:visibility="invisible" />
 
+                <!-- Edit mode only: drop a bank here to delete it (asks
+                     first). See MixerActivity.setUpBankTrash. -->
+                <ImageButton
+                    android:id="@+id/bank_trash"
+                    android:layout_width="40dp"
+                    android:layout_height="40dp"
+                    android:layout_marginEnd="8dp"
+                    android:padding="8dp"
+                    android:scaleType="fitCenter"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="Delete bank - drag a bank here"
+                    android:src="@drawable/ic_delete"
+                    android:visibility="gone" />
+
                 <!-- Renames the selected bank. Edit mode only. -->
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/bank_rename_button"
@@ -413,6 +427,20 @@
                 android:textSize="12sp"
                 android:textColor="@color/on_surface_variant"
                 android:visibility="invisible" />
+
+<!-- Edit mode only: drop a bank here to delete it (asks
+                 first). See MixerActivity.setUpBankTrash. -->
+            <ImageButton
+                android:id="@+id/landscape_bank_trash"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:layout_marginEnd="8dp"
+                android:padding="8dp"
+                android:scaleType="fitCenter"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Delete bank - drag a bank here"
+                android:src="@drawable/ic_delete"
+                android:visibility="gone" />
 
             <!-- Renames the selected bank. Edit mode only. -->
             <com.google.android.material.button.MaterialButton

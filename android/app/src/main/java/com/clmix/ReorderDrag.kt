@@ -65,6 +65,10 @@ class ReorderDrag(
         recycler.setOnDragListener { _, event -> handle(event) }
     }
 
+    /** The position picked up, while a drag of this helper's is on -
+     *  for a drop target outside the list, such as the bank bin. */
+    val draggingPosition: Int? get() = from
+
     /** Whether [view] is an item of this helper's list. */
     fun owns(view: View): Boolean = view.parent === recycler
 

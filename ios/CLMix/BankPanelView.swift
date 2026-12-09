@@ -25,6 +25,8 @@ struct BankPanelView: View {
     var onRename: (() -> Void)? = nil
     var onAdd: () -> Void = {}
     var onMove: (Int, Int) -> Void = { _, _ in }
+    /// A bank (by position) dropped on the bin - the caller confirms.
+    var onDelete: ((Int) -> Void)? = nil
 
     /// The tablet form: the banks in an outlined box in the middle of the
     /// top bar, with Edit beside them rather than in a row underneath.
@@ -57,7 +59,8 @@ struct BankPanelView: View {
                 .padding(4)
 
             if canEdit {
-                BankEditRow(editing: editing, onRename: onRename, onToggle: onToggleEdit, compact: true)
+                BankEditRow(editing: editing, onRename: onRename, onTrashDrop: trashDrop,
+                            onToggle: onToggleEdit, compact: true)
             }
         }
         .overlay(
@@ -74,7 +77,8 @@ struct BankPanelView: View {
                 .padding(.bottom, canEdit ? 0 : 10)
 
             if canEdit {
-                BankEditRow(editing: editing, onRename: onRename, onToggle: onToggleEdit)
+                BankEditRow(editing: editing, onRename: onRename, onTrashDrop: trashDrop,
+                            onToggle: onToggleEdit)
             }
         }
         .frame(maxWidth: .infinity)
@@ -84,6 +88,17 @@ struct BankPanelView: View {
         // so the panel's top edge sits right on it and the fill would
         // paint straight over the bar.
         .background(Color.clmixSurface, ignoresSafeAreaEdges: [])
+    }
+
+    /// What the bin does with the bank being dragged; nil (no bin) when
+    /// there are no banks of this account's own to delete.
+    private var trashDrop: (() -> Void)? {
+        guard let onDelete, !banks.isEmpty else { return nil }
+        return {
+            if let from = dragging { onDelete(from) }
+            dragging = nil
+            dropTarget = nil
+        }
     }
 
     private var tileCount: Int {

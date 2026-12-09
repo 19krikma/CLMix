@@ -71,6 +71,9 @@ struct BankEditRow: View {
     /// Renames the selected bank. Shown beside the tick while editing,
     /// when there is a bank of this account's own to rename.
     var onRename: (() -> Void)? = nil
+    /// Called when a bank is dropped on the bin. The bin shows while
+    /// editing whenever this is given.
+    var onTrashDrop: (() -> Void)? = nil
     let onToggle: () -> Void
     /// Beside the banks in the tablet top bar rather than under them: the
     /// hint only takes room while editing, and there is no row to pad.
@@ -97,6 +100,10 @@ struct BankEditRow: View {
 
             if !compact { Spacer() }
 
+            if editing, let onTrashDrop {
+                BankTrashTarget(onDrop: onTrashDrop)
+            }
+
             if editing, let onRename {
                 Button(action: onRename) {
                     Text("Rename")
@@ -121,6 +128,39 @@ struct BankEditRow: View {
         .padding(.leading, compact ? 0 : 14)
         .padding(.trailing, compact ? 6 : 14)
         .padding(.bottom, compact ? 0 : 6)
+    }
+}
+
+/// The bin beside Rename in edit mode: a bank dragged onto it is
+/// deleted, once confirmed. It lights up while a bank is over it.
+/// Mirrors Android's MixerActivity.setUpBankTrash.
+struct BankTrashTarget: View {
+    let onDrop: () -> Void
+    @State private var lit = false
+    @State private var showHint = false
+
+    var body: some View {
+        Image(systemName: "trash")
+            .font(.system(size: 16, weight: .semibold))
+            .foregroundStyle(lit ? Color.clmixOnPrimary : Color.clmixOnSurface)
+            .frame(width: 36, height: 36)
+            .background(Circle().fill(lit ? Color.clmixMuteActive : Color.clear))
+            .contentShape(Circle())
+            .scaleEffect(lit ? 1.15 : 1)
+            .animation(.easeOut(duration: 0.12), value: lit)
+            .onDrop(of: [.text], isTargeted: $lit) { _ in
+                onDrop()
+                return true
+            }
+            .onTapGesture { showHint = true }
+            .popover(isPresented: $showHint) {
+                Text("Drag a bank onto the bin to delete it")
+                    .font(.system(size: 13))
+                    .padding(12)
+                    .presentationCompactAdaptation(.popover)
+            }
+            .sensoryFeedback(.selection, trigger: lit) { _, now in now }
+            .accessibilityLabel("Delete bank - drag a bank here")
     }
 }
 

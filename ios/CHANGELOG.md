@@ -9,6 +9,13 @@ brand and model.** Release notes are App Store metadata, and both are
 ruled out there — see `ios/APP_STORE_LISTING.md` for which guidelines and
 why. Write entries so they can be pasted straight into What's New.
 
+## 1.20.0
+
+- **Delete a bank.** While editing banks, a bin sits beside Rename:
+  hold a bank, drag it onto the bin, and confirm. Only the bank goes -
+  the channels in it and their mix are not touched. Deleting the bank
+  you're on moves you to your first remaining bank.
+
 ## 1.19.0
 
 - **Feedback.** A new Feedback button in the side menu sends a bug

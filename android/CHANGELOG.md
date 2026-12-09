@@ -3,6 +3,13 @@
 Versions here are the phone app's own (`android/version.properties`), which
 moves independently of the desktop app's `version.py`.
 
+## 2.25.0
+
+- **Delete a bank.** While editing banks, a bin sits beside Rename:
+  hold a bank, drag it onto the bin, and confirm. Only the bank goes -
+  the channels in it and their mix are not touched. Deleting the bank
+  you're on moves you to your first remaining bank.
+
 ## 2.24.0
 
 - **Feedback.** A new Feedback button in the side menu sends a bug

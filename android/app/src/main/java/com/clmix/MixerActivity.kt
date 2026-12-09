@@ -14,6 +14,8 @@ import android.text.InputFilter
 import android.text.InputType
 import android.util.TypedValue
 import android.view.WindowManager
+import android.view.DragEvent
+import android.view.HapticFeedbackConstants
 import android.view.GestureDetector
 import android.view.Gravity
 import android.view.MotionEvent
@@ -22,6 +24,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.animation.DecelerateInterpolator
 import android.widget.EditText
+import android.widget.ImageButton
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.Toast
@@ -1294,6 +1297,7 @@ class MixerActivity : AppCompatActivity(), MixerClientListener {
                 onDrop = ::moveBank
             )
         }
+        setUpBankTrash()
 
         channelDrag = ReorderDrag(
             binding.channelRecycler,
@@ -1405,6 +1409,9 @@ class MixerActivity : AppCompatActivity(), MixerClientListener {
         binding.landscapeAddChannelsButton.isVisible = canAdd
         binding.bankRenameButton.isVisible = canAdd
         binding.landscapeBankRenameButton.isVisible = canAdd
+        val canDelete = bankEditing && customBanks.isNotEmpty()
+        binding.bankTrash.isVisible = canDelete
+        binding.landscapeBankTrash.isVisible = canDelete
         // The button takes the hint's place (there is not room for both);
         // invisible rather than gone, so it still holds the tick at the end.
         binding.landscapeBankEditHint.visibility = when {
@@ -1585,6 +1592,78 @@ class MixerActivity : AppCompatActivity(), MixerClientListener {
         selectedBank = name
         bankAdapter.selectedBank = name
         MixerClient.selectBank(name)
+        updateAddChannelTile()
+    }
+
+    /**
+     * The bin beside Rename in edit mode: a bank dragged onto it is
+     * deleted, once confirmed. It lights up while a bank is over it.
+     * Only bank drags count - a strip dragged over it is not taken.
+     */
+    private fun setUpBankTrash() {
+        listOf(binding.bankTrash, binding.landscapeBankTrash).forEach { bin ->
+            bin.setOnClickListener {
+                Toast.makeText(this, "Drag a bank onto the bin to delete it", Toast.LENGTH_SHORT)
+                    .show()
+            }
+
+            bin.setOnDragListener { _, event ->
+                val drag = bankDrags.firstOrNull { it === event.localState }
+                    ?: return@setOnDragListener false
+
+                when (event.action) {
+                    DragEvent.ACTION_DRAG_ENTERED -> setBinLit(bin, true)
+                    DragEvent.ACTION_DRAG_EXITED, DragEvent.ACTION_DRAG_ENDED -> setBinLit(bin, false)
+                    DragEvent.ACTION_DROP -> {
+                        setBinLit(bin, false)
+                        drag.draggingPosition?.let(::askDeleteBank)
+                    }
+                }
+                true
+            }
+        }
+    }
+
+    private fun setBinLit(bin: ImageButton, lit: Boolean) {
+        bin.background = if (lit) {
+            ContextCompat.getDrawable(this, R.drawable.trash_drop_active)
+        } else {
+            borderlessBackground()
+        }
+        if (lit) {
+            bin.setColorFilter(ContextCompat.getColor(this, R.color.on_primary))
+        } else {
+            bin.clearColorFilter()
+        }
+        if (lit) bin.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+    }
+
+    private fun askDeleteBank(position: Int) {
+        val name = customBanks.getOrNull(position)?.name ?: return
+
+        AlertDialog.Builder(this)
+            .setTitle("Delete \"$name\"?")
+            .setMessage("Only the bank goes - the channels in it and their mix are not touched.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Delete") { _, _ -> deleteBank(name) }
+            .show()
+    }
+
+    /** Takes the bank out of the list; if it was the one on screen, the
+     *  first bank left takes its place (or none, when it was the last). */
+    private fun deleteBank(name: String) {
+        val updated = customBanks.filterNot { it.name == name }
+        if (updated.size == customBanks.size) return
+
+        saveBanks(updated)
+        bankAdapter.submit(updated.map { it.name })
+
+        if (selectedBank == name) {
+            val next = updated.firstOrNull()?.name
+            selectedBank = next
+            bankAdapter.selectedBank = next
+            MixerClient.selectBank(next)
+        }
         updateAddChannelTile()
     }
 

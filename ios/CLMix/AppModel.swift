@@ -840,6 +840,20 @@ final class AppModel: NSObject, ObservableObject {
         return nil
     }
 
+    /// Takes the bank out of the list. If it was the one on screen, the
+    /// first bank left takes its place - or none, when it was the last.
+    func deleteBank(named name: String) {
+        let updated = customBanks.filter { $0.name != name }
+        guard updated.count != customBanks.count else { return }
+
+        applyBankEdit(updated)
+
+        if selectedBank == name {
+            selectedBank = updated.first?.name
+            backend.selectBank(selectedBank)
+        }
+    }
+
     /// [to] is an insertion point: 0 is before the first bank and
     /// count is after the last.
     func moveBank(from: Int, to: Int) {
