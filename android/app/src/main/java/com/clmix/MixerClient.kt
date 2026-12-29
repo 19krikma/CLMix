@@ -230,6 +230,13 @@ object MixerClient {
 
         webSocket = httpClient.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                // A socket given up on before its handshake finished - the
+                // connect screen's Cancel, or a newer connect() - is not
+                // let come back to life here.
+                if (webSocket !== this@MixerClient.webSocket) {
+                    webSocket.cancel()
+                    return
+                }
                 isConnected = true
 
                 // Started here rather than in connect(): the service
@@ -244,6 +251,9 @@ object MixerClient {
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                // Late frames from a socket already let go of (a reply
+                // that was in flight when Cancel was tapped) are dropped.
+                if (webSocket !== this@MixerClient.webSocket) return
                 handleMessage(text)
             }
 
@@ -278,7 +288,9 @@ object MixerClient {
             return
         }
 
-        webSocket?.close(1000, "bye")
+        // Still handshaking: there is nobody to say goodbye to yet, and
+        // close() would wait out the connect rather than stop it.
+        if (isConnected) webSocket?.close(1000, "bye") else webSocket?.cancel()
         releaseConnection()
     }
 

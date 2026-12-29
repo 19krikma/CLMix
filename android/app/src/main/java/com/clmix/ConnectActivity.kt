@@ -21,12 +21,15 @@ import android.view.KeyEvent
 import android.view.inputmethod.EditorInfo
 import android.transition.AutoTransition
 import android.transition.TransitionManager
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.RelativeSizeSpan
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
-import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -67,7 +70,26 @@ class ConnectActivity : AppCompatActivity(), MixerClientListener, MdnsDiscoveryL
     // off (or on another network) doesn't try an address that isn't
     // there and greet the user with "Can't Reach Server".
     private var resumeToken: String? = null
-    private var resumeHost: String = ""
+
+    // The server this phone last logged in to, as saved by attemptConnect:
+    // what a discovered row is matched against to pick it for a returning
+    // user, tag it "Last used", and resume a saved session on. The name is
+    // the one it announced, which survives the computer being given a new
+    // IP address; empty for an address typed by hand.
+    private var savedHost: String = ""
+    private var savedPort: String = DEFAULT_PORT
+    private var savedName: String = ""
+
+    // Where the attempt in flight is going, for the message that says it
+    // could not get there.
+    private var pendingAddress: String = ""
+
+    // The user opened "Enter address manually" themselves - so a server
+    // turning up in the list must not fold away what they are typing, the
+    // way it may when the fields were opened for them (see
+    // savedServerFallback).
+    private var manualOpenedByUser = false
+    private var credentialsEnabled = false
 
     // True while the two credential fields are shown as rejected - the
     // one thing typing into them clears.
@@ -101,13 +123,28 @@ class ConnectActivity : AppCompatActivity(), MixerClientListener, MdnsDiscoveryL
     // that announces itself late still turns up in the list.
     private val scanHandler = Handler(Looper.getMainLooper())
 
-    // Set once a whole scan has gone by with nothing found. It is not
-    // the same thing as Manual being on screen - see
-    // updateManualVisibility - but it never goes back to false: having
-    // once had to fall back to typing an address is a fact about this
-    // network, and a user who is told the list is empty should not have
-    // to sit through another thirty seconds to be told it again.
-    private var scanCameBackEmpty = false
+    private var scanning = false
+
+    /**
+     * The saved server has not turned up in the list a few seconds in - it
+     * was most likely typed in by hand, on a network that does not announce
+     * it. So the address fields open with it already filled in and the
+     * credentials unlock, rather than leaving a returning user to find
+     * "Enter address manually" again; and a saved session is tried against
+     * it directly, which a hand-typed server would otherwise never get,
+     * since resuming waits for the list. A failure of that try is quiet -
+     * the form is already there.
+     */
+    private val savedServerFallback = Runnable {
+        if (selectedRow != null || loading || MixerClient.isConnected) return@Runnable
+        setManualFieldsExpanded(true)
+        setCredentialsEnabled(true)
+
+        val token = resumeToken ?: return@Runnable
+        val port = savedPort.toIntOrNull() ?: return@Runnable
+        resumeToken = null
+        startAttempt(savedHost, port, token = token)
+    }
 
     // Guards the button while a login is in flight. The button stays
     // enabled (a disabled MaterialButton greys out, which looks wrong
@@ -180,7 +217,9 @@ class ConnectActivity : AppCompatActivity(), MixerClientListener, MdnsDiscoveryL
             contentBasePadding.left + lastBars.left,
             contentBasePadding.top + contentTopFor(binding.loginBackground.height),
             contentBasePadding.right + lastBars.right,
-            contentBasePadding.bottom + lastBars.bottom
+            // Room to scroll the form clear of Demo and the gear, which
+            // float over the bottom corner.
+            contentBasePadding.bottom + lastBars.bottom + dpToPx(CORNER_CLEARANCE_DP)
         )
         LoginLayout.SIDE -> Rect(
             dpToPx(PANEL_PADDING_H_DP),
@@ -228,7 +267,11 @@ class ConnectActivity : AppCompatActivity(), MixerClientListener, MdnsDiscoveryL
         binding.loginBackground.visibility = if (phone) View.VISIBLE else View.GONE
         binding.loginWideBackground.visibility = if (phone) View.GONE else View.VISIBLE
         binding.loginWideBackground.setPanel(panel, mode == LoginLayout.BOTTOM)
-        binding.panelHeader.visibility = if (phone) View.GONE else View.VISIBLE
+        // Compact on a phone, where it shares the screen with the lights.
+        binding.panelTitle.textSize = if (phone) 24f else 30f
+        binding.panelSubtitle.textSize = if (phone) 14f else 15f
+        (binding.panelHeader.layoutParams as LinearLayout.LayoutParams).bottomMargin =
+            dpToPx(if (phone) 18 else 28)
 
         val lp = binding.formScroll.layoutParams as FrameLayout.LayoutParams
         when (mode) {
@@ -368,18 +411,17 @@ class ConnectActivity : AppCompatActivity(), MixerClientListener, MdnsDiscoveryL
         // ~200px off Discovered until something else happened to relayout.
         binding.content.addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
             val expected = expectedContentPadding()
-            // On a phone Discovered is the first child with no margin, so
+            // On a phone the heading is the first child with no margin, so
             // once laid out its top is the padding - if not, the padding
             // moved without a relayout and the boxes are sitting where the
-            // old value was. (On a tablet the panel's heading is above it,
-            // and the form is centred, so only the padding is checked.)
+            // old value was. (On a tablet the form is centred, so only the
+            // padding is checked.)
             val stale = view.paddingTop != expected.top ||
                 view.paddingLeft != expected.left ||
                 view.paddingRight != expected.right ||
                 view.paddingBottom != expected.bottom ||
                 (layoutMode == LoginLayout.PHONE &&
-                    binding.discoveredContainer.visibility == View.VISIBLE &&
-                    binding.discoveredContainer.top != view.paddingTop)
+                    binding.panelHeader.top != view.paddingTop)
             if (stale) {
                 view.post {
                     val e = expectedContentPadding()
@@ -388,26 +430,26 @@ class ConnectActivity : AppCompatActivity(), MixerClientListener, MdnsDiscoveryL
                 }
             }
             if (layoutMode != LoginLayout.PHONE) return@addOnLayoutChangeListener
-            // The band is pinned to the box it sits behind rather than to any
-            // fixed height. Discovered's top is already in the background's
+            // The band is pinned to the form it sits behind rather than to any
+            // fixed height. The heading's top is already in the background's
             // own coordinates: content and wallpaper share a parent, the
             // content sits at its top-left, and the band is deliberately
             // measured at rest - it marks where the controls are on screen,
             // and stays put when the form scrolls through it.
-            binding.loginBackground.setBandTop(binding.discoveredContainer.top.toFloat())
+            binding.loginBackground.setBandTop(binding.panelHeader.top.toFloat())
         }
 
         prefs = getSharedPreferences("connection", MODE_PRIVATE)
-        val host = prefs.getString("host", "") ?: ""
-        val port = prefs.getString("port", "8765") ?: "8765"
-        binding.hostInput.setText(host)
-        binding.portInput.setText(port)
+        savedHost = prefs.getString("host", "") ?: ""
+        savedPort = prefs.getString("port", DEFAULT_PORT) ?: DEFAULT_PORT
+        savedName = prefs.getString("server_name", "") ?: ""
+        binding.hostInput.setText(formatAddress(savedHost, savedPort))
         binding.usernameInput.setText(prefs.getString("username", ""))
 
-        // Username/password stay disabled, and the address fields hidden
-        // behind Manual, until the user has actually picked a server
-        // (manually or via discovery) - always, even for a returning user
-        // with a remembered host, so Manual is never unexpectedly missing.
+        // Username/password stay disabled until there is a server to sign
+        // in to - picked from the list (which a returning user's own server
+        // is, for them, as soon as it turns up), or typed in by hand. The
+        // hint above them says so.
         setCredentialsEnabled(false)
 
         binding.discoveredRefresh.setOnClickListener { rescan() }
@@ -417,16 +459,26 @@ class ConnectActivity : AppCompatActivity(), MixerClientListener, MdnsDiscoveryL
 
         binding.manualButton.setOnClickListener {
             val expanding = binding.manualFields.visibility != View.VISIBLE
+            manualOpenedByUser = expanding
+            if (expanding) {
+                // Typing an address is instead of a row, not as well as one.
+                selectedRow?.let { setRowSelected(it, selected = false) }
+                selectedRow = null
+                scanHandler.removeCallbacks(savedServerFallback)
+            }
             setManualFieldsExpanded(expanding)
             setCredentialsEnabled(expanding)
             if (expanding) binding.hostInput.requestFocus()
         }
 
+        binding.cancelButton.setOnClickListener { cancelAttempt() }
+
         buttonBackground = binding.connectButton.backgroundTintList
         setUpButtonLabel()
 
-        binding.usernameInput.addTextChangedListener(clearErrorOnType())
-        binding.passwordInput.addTextChangedListener(clearErrorOnType())
+        binding.usernameInput.addTextChangedListener(clearErrorOnType(binding.usernameLayout))
+        binding.passwordInput.addTextChangedListener(clearErrorOnType(binding.passwordLayout))
+        binding.hostInput.addTextChangedListener(clearErrorOnType(binding.hostLayout))
 
         binding.connectButton.setOnClickListener {
             if (!loading) attemptConnect()
@@ -466,42 +518,69 @@ class ConnectActivity : AppCompatActivity(), MixerClientListener, MdnsDiscoveryL
         // MixerActivity doesn't tear down a perfectly good live socket.
         val token = SessionStore.getToken(this)
         // The connect itself waits for discovery to find that same server
-        // (see onServerFound).
-        if (token != null && host.isNotEmpty() && !MixerClient.isConnected) {
+        // (see onServerFound), or for savedServerFallback to give up on it.
+        if (token != null && savedHost.isNotEmpty() && !MixerClient.isConnected) {
             resumeToken = token
-            resumeHost = host
         }
     }
+
+    /** "host", or "host:port" when the port is not the default one. */
+    private fun formatAddress(host: String, port: String): String =
+        if (host.isEmpty() || port.isEmpty() || port == DEFAULT_PORT) host else "$host:$port"
+
+    /** The server address field, read back as host and port: a bare host
+     *  means the default port, "host:port" names another. A scheme someone
+     *  pasted in front of it is let go of. Null port text means the part
+     *  after the colon is not a number. */
+    private fun parseAddress(raw: String): Pair<String, Int?> {
+        val text = raw.trim()
+            .removePrefix("ws://").removePrefix("http://").removeSuffix("/")
+        val colon = text.lastIndexOf(':')
+        // Exactly one colon: an IPv6 address has several, and is taken
+        // whole on the default port.
+        if (colon < 0 || text.indexOf(':') != colon) {
+            return text to DEFAULT_PORT.toInt()
+        }
+        return text.substring(0, colon).trim() to text.substring(colon + 1).trim().toIntOrNull()
+    }
+
+    /** The saved server, recognised in the list by its address or by the
+     *  name it announces. */
+    private fun isSavedServer(server: DiscoveredServer): Boolean =
+        (savedHost.isNotEmpty() && server.host == savedHost) ||
+            (savedName.isNotEmpty() && server.name == savedName)
 
     /** Resumes the saved session against [server] if it is the one the
      *  session was issued by. One try only - whatever happens next, the
      *  form is what's left. */
     private fun maybeResume(server: DiscoveredServer) {
         val token = resumeToken ?: return
-        if (server.host != resumeHost || loading || MixerClient.isConnected) return
+        if (!isSavedServer(server) || loading || MixerClient.isConnected) return
 
         resumeToken = null
-        pendingToken = token
-        setLoading(true)
-        showStatus("Reconnecting...")
-        MixerClient.connect(server.host, server.port)
+        startAttempt(server.host, server.port, token = token)
     }
 
     // The button stays put (unlike the old design, which hid it once
     // tapped) - it's now a fold/unfold toggle, so it needs to stick
     // around to fold the fields back again.
     private fun setManualFieldsExpanded(expanded: Boolean) {
+        if (!expanded) manualOpenedByUser = false
         if ((binding.manualFields.visibility == View.VISIBLE) == expanded) return
         TransitionManager.beginDelayedTransition(binding.content, AutoTransition())
         binding.manualFields.visibility = if (expanded) View.VISIBLE else View.GONE
-        // Folding the fields away withdraws the one reason Manual stays
-        // on screen while a server is listed.
-        updateManualVisibility()
+        if (!expanded) binding.hostLayout.error = null
     }
 
     private fun setCredentialsEnabled(enabled: Boolean) {
+        credentialsEnabled = enabled
         binding.usernameInput.isEnabled = enabled
         binding.passwordInput.isEnabled = enabled
+        val hint = if (enabled) View.GONE else View.VISIBLE
+        if (binding.credentialsHint.visibility != hint) {
+            TransitionManager.beginDelayedTransition(binding.content, AutoTransition())
+            binding.credentialsHint.visibility = hint
+        }
     }
 
     // Progress ("Connecting...", "Logging in...") - ordinary text, and
@@ -553,6 +632,14 @@ class ConnectActivity : AppCompatActivity(), MixerClientListener, MdnsDiscoveryL
         binding.passwordLayout.setBoxStrokeColorStateList(strokeColor)
 
         credentialsRejected = rejected
+    }
+
+    // A field left empty, or an address that is not one: said under the
+    // field itself rather than in a toast that is gone before it is read.
+    private fun clearFieldErrors() {
+        binding.hostLayout.error = null
+        binding.usernameLayout.error = null
+        binding.passwordLayout.error = null
     }
 
     // Typing into either field is the user acting on the rejection, so
@@ -648,6 +735,23 @@ class ConnectActivity : AppCompatActivity(), MixerClientListener, MdnsDiscoveryL
 
         binding.connectButton.contentDescription = LABEL_LOGIN
         binding.connectProgress.visibility = if (isLoading) View.VISIBLE else View.GONE
+        binding.cancelButton.visibility = if (isLoading) View.VISIBLE else View.GONE
+    }
+
+    /**
+     * Cancel, while an attempt is in flight: drops the socket and puts the
+     * form back as it was. MixerClient lets go of the socket before anything
+     * more can come from it (see its onOpen/onMessage), so a handshake that
+     * finishes a moment later does not log in behind the user's back.
+     */
+    private fun cancelAttempt() {
+        if (!loading) return
+        resumeToken = null
+        pendingToken = null
+        pendingPassword = ""
+        MixerClient.disconnect()
+        setLoading(false)
+        clearMessage()
     }
 
     // Reports a failure on the button itself - the spinner gives way to a
@@ -685,9 +789,12 @@ class ConnectActivity : AppCompatActivity(), MixerClientListener, MdnsDiscoveryL
         buttonBackground?.let { animateButtonColor(it.defaultColor, restore = it) }
     }
 
-    private fun clearErrorOnType(): TextWatcher = object : TextWatcher {
+    private fun clearErrorOnType(
+        layout: com.google.android.material.textfield.TextInputLayout
+    ): TextWatcher = object : TextWatcher {
         override fun afterTextChanged(s: Editable?) {
-            if (credentialsRejected) clearMessage()
+            if (layout.error != null) layout.error = null
+            if (credentialsRejected || (showingError && !loading)) clearMessage()
         }
 
         override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
@@ -806,6 +913,10 @@ class ConnectActivity : AppCompatActivity(), MixerClientListener, MdnsDiscoveryL
         mdnsDiscovery.start(this)
         openScanWindow()
         updatePermissionsBadge()
+        scanHandler.removeCallbacks(savedServerFallback)
+        if (savedHost.isNotEmpty() && selectedRow == null && !MixerClient.isConnected) {
+            scanHandler.postDelayed(savedServerFallback, SAVED_SERVER_WAIT_MS)
+        }
     }
 
     override fun onPause() {
@@ -837,7 +948,6 @@ class ConnectActivity : AppCompatActivity(), MixerClientListener, MdnsDiscoveryL
         TransitionManager.beginDelayedTransition(binding.content, AutoTransition())
         binding.discoveredServers.removeAllViews()
         binding.discoveredServers.visibility = View.GONE
-        updateManualVisibility()
 
         // start() tears down any browse already running, so there is no
         // stop() to pair with this.
@@ -848,49 +958,37 @@ class ConnectActivity : AppCompatActivity(), MixerClientListener, MdnsDiscoveryL
     /** Spinner on, deadline armed. Idempotent - every path that starts a
      *  browse calls it, and a second call replaces the first's deadline
      *  rather than leaving two of them to fire. */
+    private val closeScan = Runnable { closeScanWindow() }
+
     private fun openScanWindow() {
-        scanHandler.removeCallbacksAndMessages(null)
+        scanHandler.removeCallbacks(closeScan)
         setScanning(true)
-        scanHandler.postDelayed({ closeScanWindow() }, SCAN_WINDOW_MS)
+        scanHandler.postDelayed(closeScan, SCAN_WINDOW_MS)
     }
 
     private fun closeScanWindow() {
         setScanning(false)
-        if (discoveredRows.isNotEmpty()) return
-
-        scanCameBackEmpty = true
-        updateManualVisibility()
-    }
-
-    /**
-     * Whether Manual is on screen at all. Typing an address is the
-     * fallback for a network where announcement does not work, not a
-     * second way of doing what the list above already does - so it
-     * appears only once a scan has come back with nothing, and goes away
-     * again the moment a server does turn up. Worked out from the two
-     * facts every time rather than latched on and off, so a server
-     * appearing, going away and coming back is handled by the same
-     * expression rather than by three separate edges.
-     *
-     * The exception is a user already typing into it: a form that
-     * vanishes mid-address because the desktop finally announced itself
-     * is worse than one that stays a moment too long. Picking a
-     * discovered server folds the fields away, which takes this with it.
-     */
-    private fun updateManualVisibility() {
-        val expanded = binding.manualFields.visibility == View.VISIBLE
-        val show = scanCameBackEmpty && (discoveredRows.isEmpty() || expanded)
-        val visibility = if (show) View.VISIBLE else View.GONE
-        if (binding.manualContainer.visibility == visibility) return
-
-        TransitionManager.beginDelayedTransition(binding.content, AutoTransition())
-        binding.manualContainer.visibility = visibility
-        binding.manualDivider.visibility = visibility
     }
 
     private fun setScanning(scanning: Boolean) {
+        this.scanning = scanning
         binding.discoveredProgress.visibility = if (scanning) View.VISIBLE else View.GONE
         binding.discoveredRefresh.visibility = if (scanning) View.GONE else View.VISIBLE
+        updateDiscoveredStatus()
+    }
+
+    /** The line in the empty list: still looking, or looked and found
+     *  nothing - with the two things worth checking. */
+    private fun updateDiscoveredStatus() {
+        val status = binding.discoveredStatus
+        val visibility = if (discoveredRows.isEmpty()) View.VISIBLE else View.GONE
+        status.text = if (scanning) {
+            "Looking for CLMix on this Wi-Fi…"
+        } else {
+            "No servers found. Make sure CLMix is open on the computer and " +
+                "that this phone is on the same Wi-Fi."
+        }
+        status.visibility = visibility
     }
 
     override fun onDestroy() {
@@ -942,41 +1040,69 @@ class ConnectActivity : AppCompatActivity(), MixerClientListener, MdnsDiscoveryL
     }
 
     private fun attemptConnect() {
-        val host = binding.hostInput.text.toString().trim()
-        val portText = binding.portInput.text.toString().trim()
+        clearFieldErrors()
+
+        if (!credentialsEnabled) {
+            showError("Choose a server above, or enter its address manually.")
+            return
+        }
+
+        val (host, port) = parseAddress(binding.hostInput.text.toString())
         val username = binding.usernameInput.text.toString().trim()
         val password = binding.passwordInput.text.toString()
 
-        if (host.isEmpty() || portText.isEmpty()) {
-            Toast.makeText(this, "Enter host and port", Toast.LENGTH_SHORT).show()
+        var firstBad: View? = null
+        if (host.isEmpty() || port == null) {
+            setManualFieldsExpanded(true)
+            binding.hostLayout.error =
+                if (host.isEmpty()) "Enter the server's address" else "The port after \":\" must be a number"
+            firstBad = binding.hostInput
+        }
+        if (username.isEmpty()) {
+            binding.usernameLayout.error = "Enter your username"
+            firstBad = firstBad ?: binding.usernameInput
+        }
+        if (password.isEmpty()) {
+            binding.passwordLayout.error = "Enter your password"
+            firstBad = firstBad ?: binding.passwordInput
+        }
+        if (firstBad != null || port == null) {
+            firstBad?.requestFocus()
             return
         }
 
-        val port = portText.toIntOrNull()
-        if (port == null) {
-            Toast.makeText(this, "Invalid port", Toast.LENGTH_SHORT).show()
-            return
-        }
-
-        if (username.isEmpty() || password.isEmpty()) {
-            Toast.makeText(this, "Enter username and password", Toast.LENGTH_SHORT).show()
-            return
-        }
-
+        // The name is what finds this server again if its address changes;
+        // a typed-in address has none.
+        val name = (selectedRow?.tag as? DiscoveredServer)?.name.orEmpty()
+        savedHost = host
+        savedPort = port.toString()
+        savedName = name
         prefs.edit()
             .putString("host", host)
-            .putString("port", portText)
+            .putString("port", port.toString())
+            .putString("server_name", name)
             .putString("username", username)
             .apply()
 
         pendingUsername = username
         pendingPassword = password
-        pendingToken = null
         resumeToken = null
+        startAttempt(host, port, token = null)
+    }
+
+    /** Opens the socket for a login - with the password typed into the
+     *  form, or with a saved session's [token]. */
+    private fun startAttempt(host: String, port: Int, token: String?) {
+        scanHandler.removeCallbacks(savedServerFallback)
+        // The keyboard down, so the progress, Cancel, and whatever comes
+        // back are all in view.
+        WindowCompat.getInsetsController(window, binding.root).hide(WindowInsetsCompat.Type.ime())
+        pendingToken = token
+        pendingAddress = formatAddress(host, port.toString()).ifEmpty { host }
 
         resetButton()
         setLoading(true)
-        showStatus("Connecting...")
+        showStatus(if (token != null) "Reconnecting..." else "Connecting...")
         MixerClient.connect(host, port)
     }
 
@@ -1002,6 +1128,8 @@ class ConnectActivity : AppCompatActivity(), MixerClientListener, MdnsDiscoveryL
     }
 
     override fun onConnected() {
+        // Cancelled in the meantime.
+        if (!loading) return
         val token = pendingToken
         if (token != null) {
             showStatus("Reconnecting...")
@@ -1013,7 +1141,18 @@ class ConnectActivity : AppCompatActivity(), MixerClientListener, MdnsDiscoveryL
     }
 
     override fun onLoginResult(ok: Boolean, message: String?, token: String?) {
+        if (!loading) return
         if (ok) {
+            // Felt as well as seen: the phone is usually in a hand at the
+            // console, with eyes on the desk rather than the screen.
+            binding.root.performHapticFeedback(
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    HapticFeedbackConstants.CONFIRM
+                } else {
+                    HapticFeedbackConstants.VIRTUAL_KEY
+                }
+            )
+
             // Stays loading until onAuxes navigates away - or until the
             // server rejects the aux list because of the snapshot scope,
             // which arrives at onError below.
@@ -1084,8 +1223,14 @@ class ConnectActivity : AppCompatActivity(), MixerClientListener, MdnsDiscoveryL
             clearMessage()
             return
         }
-        clearMessage()
+        // The button says it in two words for a moment; the line above the
+        // fields keeps the longer version, with what to check, until the
+        // next attempt.
         showButtonResult("Can't Reach Server", isRejection = false)
+        showError(
+            "Couldn't reach $pendingAddress. Make sure CLMix is open on the " +
+                "computer and that this phone is on the same Wi-Fi."
+        )
     }
 
     // We were connected and logged in, but the next step (e.g. fetching
@@ -1100,8 +1245,11 @@ class ConnectActivity : AppCompatActivity(), MixerClientListener, MdnsDiscoveryL
             // this account is scoped to a different snapshot than the one
             // live on the console right now. Called out in red on the
             // button, since retrying as-is will fail the same way.
-            clearMessage()
             showButtonResult("No Snapshot Access", isRejection = true)
+            showError(
+                "This account can't use the snapshot loaded on the console " +
+                    "right now. Ask the sound engineer to give it access."
+            )
         } else {
             // Anything else the server rejected is a full sentence
             // already, and too long for the button - it goes on the
@@ -1123,7 +1271,7 @@ class ConnectActivity : AppCompatActivity(), MixerClientListener, MdnsDiscoveryL
         startActivity(intent)
     }
 
-    // Tapping a row fills in the (still-hidden) address fields, unlocks
+    // Tapping a row fills in the (still-hidden) address field, unlocks
     // username/password now that there's actually a server to log into,
     // and leaves it to the user to type credentials and press Connect -
     // it doesn't auto-connect, since that'd log in without the user
@@ -1135,7 +1283,7 @@ class ConnectActivity : AppCompatActivity(), MixerClientListener, MdnsDiscoveryL
         maybeResume(server)
 
         if (existing != null) {
-            existing.text = server.name
+            existing.text = rowLabel(server)
             existing.tag = server
             return
         }
@@ -1145,30 +1293,21 @@ class ConnectActivity : AppCompatActivity(), MixerClientListener, MdnsDiscoveryL
         // user actually picks fills in with the app's blue accent, so the
         // selection itself is what stands out rather than every row.
         val row = MaterialButton(this).apply {
-            text = server.name
+            text = rowLabel(server)
             tag = server
             textSize = 16f
+            isAllCaps = false
             gravity = Gravity.CENTER
             elevation = 0f
             cornerRadius = dpToPx(8)
+            minHeight = dpToPx(56)
+            setPadding(paddingLeft, dpToPx(8), paddingRight, dpToPx(8))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dpToPx(8) }
             setRowSelected(this, selected = false)
-            setOnClickListener {
-                val tagged = tag as? DiscoveredServer ?: return@setOnClickListener
-
-                selectedRow?.let { setRowSelected(it, selected = false) }
-                setRowSelected(this, selected = true)
-                selectedRow = this
-
-                setManualFieldsExpanded(false)
-                binding.hostInput.setText(tagged.host)
-                binding.portInput.setText(tagged.port.toString())
-                setCredentialsEnabled(true)
-                binding.usernameInput.requestFocus()
-            }
+            setOnClickListener { selectRow(this, focus = FocusTarget.USERNAME) }
         }
 
         // "Discovered" itself is always on screen - only the list under it
@@ -1178,10 +1317,72 @@ class ConnectActivity : AppCompatActivity(), MixerClientListener, MdnsDiscoveryL
         discoveredRows[server.name] = row
         binding.discoveredServers.addView(row)
         binding.discoveredServers.visibility = View.VISIBLE
+        updateDiscoveredStatus()
 
-        // There is now something in the list, so the fallback under it
-        // has nothing to be a fallback for.
-        updateManualVisibility()
+        // Picked for the user when there is no real choice to make: the
+        // server they last logged in to, or - for someone who never has -
+        // the only one there is. Never over a row they picked or an
+        // address they are typing. The keyboard comes up on the password
+        // for a returning user, so signing in is just that and Go; not
+        // while their saved session is already resuming on it.
+        if (selectedRow == null && !manualOpenedByUser) {
+            when {
+                isSavedServer(server) -> selectRow(
+                    row, focus = if (loading) FocusTarget.NONE else FocusTarget.CREDENTIALS
+                )
+                savedHost.isEmpty() && discoveredRows.size == 1 ->
+                    selectRow(row, focus = FocusTarget.NONE)
+            }
+        }
+    }
+
+    private enum class FocusTarget { NONE, USERNAME, CREDENTIALS }
+
+    /**
+     * Makes [row] the server to sign in to: fills the (hidden) address
+     * field from it, folds the manual fields away and unlocks the
+     * credentials. [FocusTarget.CREDENTIALS] focuses whichever of them is
+     * still empty, password first for a remembered username, and raises
+     * the keyboard on it.
+     */
+    private fun selectRow(row: MaterialButton, focus: FocusTarget) {
+        val server = row.tag as? DiscoveredServer ?: return
+        scanHandler.removeCallbacks(savedServerFallback)
+
+        selectedRow?.let { setRowSelected(it, selected = false) }
+        setRowSelected(row, selected = true)
+        selectedRow = row
+
+        setManualFieldsExpanded(false)
+        binding.hostInput.setText(formatAddress(server.host, server.port.toString()))
+        setCredentialsEnabled(true)
+
+        val field = when (focus) {
+            FocusTarget.NONE -> null
+            FocusTarget.USERNAME -> binding.usernameInput
+            FocusTarget.CREDENTIALS ->
+                if (binding.usernameInput.text.isNullOrEmpty()) binding.usernameInput
+                else binding.passwordInput
+        }
+        field?.requestFocus()
+        if (focus == FocusTarget.CREDENTIALS && field != null) {
+            WindowCompat.getInsetsController(window, field).show(WindowInsetsCompat.Type.ime())
+        }
+    }
+
+    /** A row's two lines: the name the server announces, and under it,
+     *  smaller, where it is - tagged when it is the one last used. */
+    private fun rowLabel(server: DiscoveredServer): CharSequence {
+        val detail = buildString {
+            append(server.host).append(":").append(server.port)
+            if (isSavedServer(server)) append("  ·  Last used")
+        }
+        return SpannableStringBuilder(server.name).apply {
+            append("\n")
+            val start = length
+            append(detail)
+            setSpan(RelativeSizeSpan(0.78f), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
     }
 
     override fun onServerLost(name: String) {
@@ -1195,10 +1396,7 @@ class ConnectActivity : AppCompatActivity(), MixerClientListener, MdnsDiscoveryL
         if (discoveredRows.isEmpty()) {
             binding.discoveredServers.visibility = View.GONE
         }
-
-        // The last server going away puts Manual back, if a scan had
-        // already come back empty once.
-        updateManualVisibility()
+        updateDiscoveredStatus()
     }
 
     // Unselected: transparent fill with a plain outline, matching the
@@ -1226,15 +1424,20 @@ class ConnectActivity : AppCompatActivity(), MixerClientListener, MdnsDiscoveryL
 
     companion object {
         /**
-         * How long a scan runs before it gives up and offers Manual.
-         * Announcement on a quiet network is usually answered inside a
-         * second or two; this is long enough that a phone which has just
-         * joined the Wi-Fi, or a desktop still starting up, is not
-         * written off, and short enough that somebody standing at the
-         * console with an address in their hand is not left waiting on
-         * it. Matches the iOS ConnectView's own scan window.
+         * How long the spinner says it is looking before the empty list
+         * says it found nothing. Announcement on a quiet network is
+         * usually answered inside a second or two; discovery keeps
+         * browsing after this either way, so a late server still turns
+         * up. Manual entry no longer waits on it. Matches the iOS
+         * ConnectView's own scan window.
          */
-        private const val SCAN_WINDOW_MS = 30_000L
+        private const val SCAN_WINDOW_MS = 10_000L
+
+        // How long a returning user's server gets to turn up in the list
+        // before it is taken to be one typed in by hand (savedServerFallback).
+        private const val SAVED_SERVER_WAIT_MS = 3_000L
+
+        private const val DEFAULT_PORT = "8765"
 
         // Which permissions have ever been asked for, so onPermissionsTapped
         // can tell "never asked" from "refused for good" - Android reports
@@ -1250,7 +1453,7 @@ class ConnectActivity : AppCompatActivity(), MixerClientListener, MdnsDiscoveryL
 // sitting flush against it.
 private const val FIELD_SCROLL_MARGIN_PX = 48
 
-private const val LABEL_LOGIN = "Login"
+private const val LABEL_LOGIN = "Log In"
     }
 }
 
@@ -1259,3 +1462,7 @@ private const val LABEL_LOGIN = "Login"
 private const val PANEL_PADDING_H_DP = 40
 private const val PANEL_PADDING_V_DP = 48
 private const val PANEL_FORM_MAX_WIDTH_DP = 480
+
+// The corner controls' height (48dp) and their margin (20dp), with a little
+// over: how far the phone form's end is held up off the bottom of the screen.
+private const val CORNER_CLEARANCE_DP = 72

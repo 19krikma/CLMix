@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UIKit
 
 enum AppScreen: Equatable {
     case connect
@@ -215,6 +216,31 @@ final class AppModel: NSObject, ObservableObject {
     private enum StorageKey {
         static let host = "clmix.host"
         static let port = "clmix.port"
+        static let serverName = "clmix.serverName"
+    }
+
+    /// A saved session waiting for its server: resumed when discovery
+    /// finds that server, or tried directly once `resumeWait` has gone by
+    /// without it - a server typed in by hand is never announced, and
+    /// would otherwise never be resumed. Mirrors Android's
+    /// ConnectActivity.maybeResume/savedServerFallback.
+    private var resumeToken: String?
+    private var resumeFallbackTask: Task<Void, Never>?
+    private static let resumeWait: TimeInterval = 3
+
+    /// Where the attempt in flight is going, for the message saying it
+    /// couldn't get there.
+    private var pendingAddress = ""
+
+    /// The server this phone last logged in to, recognised by its address
+    /// or by the name it announces - which survives the computer being
+    /// given a new IP address. ConnectView uses it to pick that server for
+    /// a returning user and to tag its row "Last used".
+    func isSavedServer(_ server: DiscoveredServer) -> Bool {
+        let defaults = UserDefaults.standard
+        let host = defaults.string(forKey: StorageKey.host) ?? ""
+        let name = defaults.string(forKey: StorageKey.serverName) ?? ""
+        return (!host.isEmpty && server.host == host) || (!name.isEmpty && server.id == name)
     }
 
     // Fulfilled once the matching preset_saved/preset_loaded reply
@@ -303,6 +329,8 @@ final class AppModel: NSObject, ObservableObject {
 
     func connect(host: String, port: Int, username: String, password: String) {
         leaveDemoMode()
+        cancelPendingResume()
+        pendingAddress = port == 8765 ? host : "\(host):\(port)"
         pendingToken = nil
         pendingUsername = username
         pendingPassword = password
@@ -330,6 +358,7 @@ final class AppModel: NSObject, ObservableObject {
         backend = DemoMixer.shared
         backend.delegate = self
         isDemo = true
+        cancelPendingResume()
 
         pendingToken = nil
         pendingUsername = "demo"
@@ -383,9 +412,43 @@ final class AppModel: NSObject, ObservableObject {
     /// Android's ConnectActivity.clearErrorOnType.
     func clearError() {
         guard credentialsRejected || statusIsError else { return }
+        guard !isConnecting else { return }
         statusMessage = ""
         statusIsError = false
         credentialsRejected = false
+    }
+
+    /// Something about the form itself stops it being sent - no server
+    /// chosen yet. Shown on the message line, like a server's own answer.
+    func showFormError(_ message: String) {
+        statusIsError = true
+        credentialsRejected = false
+        statusMessage = message
+    }
+
+    /// Cancel on the connect screen, while an attempt is in flight: the
+    /// socket goes and the form is put back as it was. A deliberate close
+    /// reports nothing (MixerClient.isClosing), and mixerDidConnect ignores
+    /// a handshake that finishes after this.
+    func cancelConnect() {
+        guard isConnecting else { return }
+        cancelPendingResume()
+        backend.disconnect()
+        leaveDemoMode()
+        pendingToken = nil
+        pendingPassword = ""
+        awaitingAuxes = false
+        isConnecting = false
+        statusIsError = false
+        credentialsRejected = false
+        statusMessage = ""
+        resetButton()
+    }
+
+    private func cancelPendingResume() {
+        resumeToken = nil
+        resumeFallbackTask?.cancel()
+        resumeFallbackTask = nil
     }
 
     /// Silently resumes a previous session instead of making the user log
@@ -394,6 +457,12 @@ final class AppModel: NSObject, ObservableObject {
     /// server, and never tears down a live socket - so returning to the
     /// connect screen mid-session doesn't kill a perfectly good
     /// connection.
+    ///
+    /// Waits for discovery to find that server first, so a launch with the
+    /// computer off (or on another network) does not try an address that
+    /// is not there; after `resumeWait` without it, tries the saved address
+    /// directly, for a server typed in by hand. Either way a failure is
+    /// quiet - the form is already on screen.
     func resumeSessionIfPossible() {
         guard !backend.isConnected, !isConnecting,
               let token = SessionStore.token(),
@@ -403,9 +472,30 @@ final class AppModel: NSObject, ObservableObject {
             return
         }
 
+        resumeToken = token
+        if let server = discoveredServers.first(where: isSavedServer) {
+            resume(host: server.host, port: server.port)
+            return
+        }
+
+        resumeFallbackTask?.cancel()
+        resumeFallbackTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(Self.resumeWait * 1_000_000_000))
+            guard let self, !Task.isCancelled else { return }
+            self.resume(host: host, port: port)
+        }
+    }
+
+    private func resume(host: String, port: Int) {
+        guard let token = resumeToken, !isConnecting, !backend.isConnected else { return }
+        cancelPendingResume()
+
         pendingToken = token
         pendingPassword = ""
+        pendingAddress = port == 8765 ? host : "\(host):\(port)"
+        resetButton()
         isConnecting = true
+        statusIsError = false
         statusMessage = "Resuming session..."
         backend.connect(host: host, port: port)
     }
@@ -1010,6 +1100,7 @@ final class AppModel: NSObject, ObservableObject {
     /// disconnecting, so the connect screen comes back genuinely logged
     /// out rather than silently resuming on its next appearance.
     func logout() {
+        cancelPendingResume()
         // logout() closes the socket itself, once the revocation has
         // actually gone out on it.
         backend.logout(token: SessionStore.token())
@@ -1166,6 +1257,11 @@ extension AppModel: MixerClientDelegate {
     }
 
     func mixerDidConnect() {
+        // Cancelled while the handshake was still going.
+        guard isConnecting else {
+            backend.disconnect()
+            return
+        }
         if let pendingToken {
             statusMessage = "Resuming session..."
             backend.login(token: pendingToken)
@@ -1313,10 +1409,24 @@ extension AppModel: MixerClientDelegate {
                 // actionable from here, so the button says so plainly for
                 // a moment and then offers itself again. Mirrors
                 // Android's onConnectionFailed.
-                statusMessage = ""
-                statusIsError = false
+                if pendingToken != nil {
+                    // A resume the user never asked for fails quietly -
+                    // the form is already on screen.
+                    pendingToken = nil
+                    isConnecting = false
+                    statusMessage = ""
+                    statusIsError = false
+                    credentialsRejected = false
+                    return
+                }
+                // The button says it in two words for a moment; the line
+                // above the fields keeps the longer version, with what to
+                // check, until the next attempt or a keystroke.
                 credentialsRejected = false
                 showButtonResult("Can't Reach Server", isRejection: false)
+                statusIsError = true
+                statusMessage = "Couldn't reach \(pendingAddress). Make sure CLMix is open "
+                    + "on the computer and that this phone is on the same Wi-Fi."
             } else {
                 MeterCenter.shared.clear()
                 eqChannel = nil
@@ -1340,10 +1450,11 @@ extension AppModel: MixerClientDelegate {
                 // than the one live on the console right now. Called out
                 // on the button, since retrying as-is will fail the same
                 // way.
-                statusMessage = ""
-                statusIsError = false
                 credentialsRejected = false
                 showButtonResult("No Snapshot Access", isRejection: true)
+                statusIsError = true
+                statusMessage = "This account can't use the snapshot loaded on the console "
+                    + "right now. Ask the sound engineer to give it access."
             } else {
                 // Anything else the server rejected is a full sentence
                 // already, and too long for the button - it goes on the
@@ -1374,9 +1485,15 @@ extension AppModel: MixerClientDelegate {
     }
 
     func mixerDidReceiveLoginResult(ok: Bool, message: String?, token: String?) {
+        // An answer to an attempt that was cancelled meanwhile.
+        guard isConnecting else { return }
         isConnecting = false
 
         if ok {
+            // Felt as well as seen: the phone is usually in a hand at the
+            // console, with eyes on the desk rather than the screen.
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+
             // The password has done its job - don't keep it in memory for
             // the rest of the app's lifetime when the token supersedes it.
             pendingPassword = ""
@@ -1713,6 +1830,9 @@ extension AppModel: MdnsDiscoveryDelegate {
             discoveredServers[index] = server
         } else {
             discoveredServers.append(server)
+        }
+        if resumeToken != nil, isSavedServer(server) {
+            resume(host: server.host, port: server.port)
         }
     }
 

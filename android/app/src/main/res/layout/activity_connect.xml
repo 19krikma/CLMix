@@ -49,31 +49,33 @@
         android:paddingEnd="28dp"
         android:paddingBottom="28dp">
 
-        <!-- The tablet panel's heading. Gone on a phone, where the
-             artwork above the form does that job. -->
+        <!-- The form's heading, on every layout. ConnectActivity sizes it:
+             compact on a phone, where it sits under the lights, larger in
+             a tablet's panel. -->
         <LinearLayout
             android:id="@+id/panel_header"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical"
-            android:layout_marginBottom="28dp"
-            android:visibility="gone">
+            android:layout_marginBottom="18dp">
 
             <TextView
+                android:id="@+id/panel_title"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="Connect"
                 android:textColor="?attr/colorOnSurface"
-                android:textSize="30sp"
+                android:textSize="24sp"
                 android:textStyle="bold" />
 
             <TextView
+                android:id="@+id/panel_subtitle"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
-                android:text="Pick your CLMix desktop and sign in."
+                android:text="Pick your CLMix computer and sign in."
                 android:textColor="@color/on_surface_variant"
-                android:textSize="15sp" />
+                android:textSize="14sp" />
 
         </LinearLayout>
 
@@ -99,7 +101,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="match_parent"
                     android:gravity="center"
-                    android:text="Discovered"
+                    android:text="Servers on this network"
                     android:textSize="16sp"
                     android:textColor="?attr/colorOnSurface" />
 
@@ -138,6 +140,21 @@
                 android:layout_marginTop="12dp"
                 android:visibility="gone" />
 
+            <!-- What the list is doing while it has nothing in it: still
+                 looking, or looked and found nothing - with what to check. -->
+            <TextView
+                android:id="@+id/discovered_status"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:layout_marginBottom="4dp"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp"
+                android:gravity="center"
+                android:text="Looking for CLMix on this Wi-Fi…"
+                android:textColor="@color/on_surface_variant"
+                android:textSize="14sp" />
+
             <!-- Out to the box's own edges, against its 12dp padding: a
                  rule that stopped short of them would read as another
                  control rather than as the box dividing. -->
@@ -148,29 +165,27 @@
                 android:layout_marginTop="12dp"
                 android:layout_marginStart="-12dp"
                 android:layout_marginEnd="-12dp"
-                android:background="@color/login_outline"
-                android:visibility="gone" />
+                android:background="@color/login_outline" />
 
             <!-- Typing an address is the fallback for a network where
-                 announcement does not work, not a second way of doing what
-                 the list above already does - so it lives inside this box
-                 rather than beside it, and stays gone until a whole scan
-                 has come back with nothing (see ConnectActivity). -->
+                 announcement does not work, so it lives inside this box,
+                 under the list, as a quiet link - always there, so nobody
+                 on a network that blocks announcement has to wait for a
+                 scan to give up before they can get in. -->
             <LinearLayout
                 android:id="@+id/manual_container"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
-                android:layout_marginTop="12dp"
-                android:visibility="gone">
+                android:layout_marginTop="4dp">
 
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/manual_button"
                     android:layout_width="match_parent"
-                    android:layout_height="52dp"
-                    android:text="Manual"
-                    android:textSize="16sp"
-                    android:textColor="?attr/colorOnSurface"
+                    android:layout_height="48dp"
+                    android:text="Enter address manually"
+                    android:textSize="14sp"
+                    android:textColor="?attr/colorPrimary"
                     app:backgroundTint="@android:color/transparent"
                     app:rippleColor="?attr/colorControlHighlight"
                     app:elevation="0dp"
@@ -184,32 +199,22 @@
                     android:layout_marginTop="12dp"
                     android:visibility="gone">
 
+                    <!-- One field for both: "192.168.1.20" means the
+                         default port, "192.168.1.20:9000" names another. -->
                     <com.google.android.material.textfield.TextInputLayout
+                        android:id="@+id/host_layout"
                         style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:hint="Server Address"
-                        android:layout_marginBottom="14dp">
+                        android:hint="Server address"
+                        app:placeholderText="e.g. 192.168.1.20 or 192.168.1.20:8765">
 
                         <com.google.android.material.textfield.TextInputEditText
                             android:id="@+id/host_input"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:inputType="textNoSuggestions" />
-
-                    </com.google.android.material.textfield.TextInputLayout>
-
-                    <com.google.android.material.textfield.TextInputLayout
-                        style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:hint="Port">
-
-                        <com.google.android.material.textfield.TextInputEditText
-                            android:id="@+id/port_input"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:inputType="number" />
+                            android:imeOptions="actionNext"
+                            android:inputType="textUri|textNoSuggestions" />
 
                     </com.google.android.material.textfield.TextInputLayout>
 
@@ -233,6 +238,17 @@
             tools:text="Invalid username or password"
             tools:visibility="visible" />
 
+        <!-- Why the fields below are greyed out, until there is a server
+             to sign in to. -->
+        <TextView
+            android:id="@+id/credentials_hint"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="12dp"
+            android:text="Choose a server above to sign in."
+            android:textColor="@color/on_surface_variant"
+            android:textSize="14sp" />
+
         <com.google.android.material.textfield.TextInputLayout
             android:id="@+id/username_layout"
             style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
@@ -246,6 +262,8 @@
                 android:id="@+id/username_input"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:autofillHints="username"
+                android:importantForAutofill="yes"
                 android:imeOptions="actionNext"
                 android:inputType="textNoSuggestions" />
 
@@ -265,6 +283,8 @@
                 android:id="@+id/password_input"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:autofillHints="password"
+                android:importantForAutofill="yes"
                 android:imeOptions="actionDone"
                 android:inputType="textPassword" />
 
@@ -311,6 +331,21 @@
                 app:trackThickness="3dp" />
 
         </FrameLayout>
+
+        <!-- A way out of an attempt that is taking too long - a server
+             that went away mid-handshake, or the wrong address. Only on
+             screen while one is in flight; below the button, so nothing
+             above it moves when it comes and goes. -->
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/cancel_button"
+            style="@style/Widget.Material3.Button.TextButton"
+            android:layout_width="wrap_content"
+            android:layout_height="48dp"
+            android:layout_gravity="center_horizontal"
+            android:layout_marginTop="8dp"
+            android:text="Cancel"
+            android:textSize="15sp"
+            android:visibility="gone" />
 
     </LinearLayout>
 

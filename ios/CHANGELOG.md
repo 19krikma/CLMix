@@ -9,6 +9,37 @@ brand and model.** Release notes are App Store metadata, and both are
 ruled out there — see `ios/APP_STORE_LISTING.md` for which guidelines and
 why. Write entries so they can be pasted straight into What's New.
 
+## 1.21.0
+
+- **Easier sign-in.** The server you last used is picked for you as
+  soon as it shows up, with the cursor in Password - for most logins
+  that's just your password and Go. If only one server is on the
+  network, it's picked for you too.
+- **Your password manager can fill the login.** Username and password
+  are now recognised by password managers.
+- **Enter an address any time.** "Enter address manually" is always
+  there, with no wait for a search to finish first, and takes one
+  field: an address on its own, or address:port. A server you typed in
+  by hand opens filled in next time.
+- **Clearer login screen.** A Connect heading; the list now says
+  whether it's still looking or found nothing, and what to check; each
+  server shows its address and which one you used last; greyed-out
+  fields say why; and a missing field is pointed out under the field
+  itself.
+- **Errors stay readable.** When the server can't be reached, the
+  message says which address was tried and what to check, and stays
+  until you try again.
+- **Cancel a login** that is taking too long.
+- **A tap on success.** The phone gives a short vibration when you're
+  connected.
+- **No error at launch when the computer is off.** Picking up your
+  last session now waits for the server to be there, and quietly
+  leaves you at the login if it isn't.
+- **Show your password** with the eye button in the password field.
+- **Local network access off?** The server list now says so, with a
+  button that takes you to the setting.
+- **Demo moved** to a small button beside the settings gear.
+
 ## 1.20.0
 
 - **Delete a bank.** While editing banks, a bin sits beside Rename:

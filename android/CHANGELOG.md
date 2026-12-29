@@ -3,6 +3,31 @@
 Versions here are the phone app's own (`android/version.properties`), which
 moves independently of the desktop app's `version.py`.
 
+## 2.26.0
+
+- **Easier sign-in.** The server you last used is picked for you as
+  soon as it shows up, with the cursor in Password - for most logins
+  that's just your password and Go. If only one server is on the
+  network, it's picked for you too.
+- **Your password manager can fill the login.** Username and password
+  are now recognised by password managers.
+- **Enter an address any time.** "Enter address manually" is always
+  there, with no wait for a search to finish first, and takes one
+  field: an address on its own, or address:port. A server you typed in
+  by hand opens filled in next time.
+- **Clearer login screen.** A Connect heading; the list now says
+  whether it's still looking or found nothing, and what to check; each
+  server shows its address and which one you used last; greyed-out
+  fields say why; and a missing field is pointed out under the field
+  itself.
+- **Errors stay readable.** When the server can't be reached, the
+  message says which address was tried and what to check, and stays
+  until you try again.
+- **Cancel a login** that is taking too long.
+- **A tap on success.** The phone gives a short vibration when you're
+  connected.
+- **Staying signed in works for typed-in servers too.**
+
 ## 2.25.0
 
 - **Delete a bank.** While editing banks, a bin sits beside Rename:
